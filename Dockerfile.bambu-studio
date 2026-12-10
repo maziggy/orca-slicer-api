@@ -6,7 +6,7 @@
 # accepts identically). Only the bundled AppImage differs.
 #
 # Build:
-#   docker build -f Dockerfile.bambu-studio --build-arg BAMBU_VERSION=02.09.01.70 \
+#   docker build -f Dockerfile.bambu-studio --build-arg BAMBU_VERSION=02.09.02.65 \
 #                -t ghcr.io/maziggy/bambu-studio-api:latest .
 #
 # AMD64 only — BambuStudio doesn't publish an official ARM64 AppImage.
@@ -26,7 +26,7 @@
 
 FROM node:22-bookworm AS build
 
-ARG BAMBU_VERSION=02.09.01.70
+ARG BAMBU_VERSION=02.09.02.65
 ARG TARGETARCH
 
 WORKDIR /app
