@@ -40,8 +40,8 @@ services:
     build:
       context: .
       args:
-        ORCA_VERSION: "${ORCA_VERSION:-2.5.0}"
-    image: orca-slicer-api:resolver-orca${ORCA_VERSION:-2.5.0}
+        ORCA_VERSION: "${ORCA_VERSION:-2.5.3}"
+    image: orca-slicer-api:resolver-orca${ORCA_VERSION:-2.5.3}
     container_name: orca-slicer-api
     restart: unless-stopped
     ports:
@@ -72,8 +72,8 @@ services:
       context: .
       dockerfile: Dockerfile.bambu-studio
       args:
-        BAMBU_VERSION: "${BAMBU_VERSION:-02.09.02.62}"
-    image: bambu-studio-api:bambu${BAMBU_VERSION:-02.09.02.62}
+        BAMBU_VERSION: "${BAMBU_VERSION:-02.09.02.65}"
+    image: bambu-studio-api:bambu${BAMBU_VERSION:-02.09.02.65}
     container_name: bambu-studio-api
     restart: unless-stopped
     ports:
