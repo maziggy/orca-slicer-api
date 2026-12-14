@@ -49,6 +49,16 @@ export interface SlicingSettings {
   // file" (bambuddy#3136). When this is absent the CLI arguments are exactly
   // what they were without it.
   nozzleVolumeType?: string;
+  // Rack printers (H3C, bambuddy#3987), BambuStudio only: the hotends per
+  // extruder ("9"), one type per hotend ("Standard,...,TPU285,Standard") and
+  // optionally one diameter per hotend, comma- or semicolon-separated. With
+  // them the CLI puts each filament on a hotend of the type it needs; without
+  // them it slices for one Standard hotend. Without nozzleVolumeType the
+  // extruder's flow comes from the rack: "Hybrid" when its hotends differ, as
+  // Bambu Studio writes it.
+  extruderNozzleCount?: string;
+  extruderNozzleVolumeType?: string;
+  extruderNozzleDiameter?: string;
   // Bambu Studio color mixing (bambuddy#3919): renumber the project's filament
   // slots with the CLI's own remap (`--old-to-new-filament-map`), e.g. to add a
   // physical filament before the mixed ones, which Studio keeps after every

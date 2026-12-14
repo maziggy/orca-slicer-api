@@ -24,7 +24,7 @@ import {
   type ProfileJson,
 } from "./profile-resolver";
 import { progressStore, parseProgressLine } from "./progress-store";
-import { applyBambuCliQuirks } from "./cli-quirks";
+import { applyBambuCliQuirks, bambuCliQuirksApply } from "./cli-quirks";
 import { resolveBundlePresetPath } from "../profiles/bundle.service";
 
 /**
@@ -88,6 +88,7 @@ export async function sliceModel(
     tempProfiles?.filaments?.length ?? 0,
   );
   const nozzleVolumeType = parseNozzleVolumeType(settings);
+  const nozzleRack = parseNozzleRack(settings);
 
   let workdir: string;
   let inPath: string;
@@ -223,6 +224,7 @@ export async function sliceModel(
     settings,
     filamentMap,
     nozzleVolumeType,
+    nozzleRack,
     filamentColours: colors ?? undefined,
     remap,
     noSlice,
@@ -509,6 +511,7 @@ export function buildSliceArgs(opts: {
   settings: SlicingSettings;
   filamentMap?: string[];
   nozzleVolumeType?: string[];
+  nozzleRack?: NozzleRack;
   filamentColours?: string[];
   remap?: FilamentRemap;
   noSlice?: boolean;
@@ -522,6 +525,7 @@ export function buildSliceArgs(opts: {
     settings,
     filamentMap,
     nozzleVolumeType,
+    nozzleRack,
     remap,
     noSlice,
     printerPath,
@@ -608,10 +612,30 @@ export function buildSliceArgs(opts: {
     args.push("--filament-map-mode", "Manual");
   }
 
-  if (nozzleVolumeType && nozzleVolumeType.length > 0) {
+  const volumeTypes =
+    nozzleVolumeType && nozzleVolumeType.length > 0
+      ? nozzleVolumeType
+      : nozzleRack
+        ? rackNozzleVolumeTypes(nozzleRack)
+        : undefined;
+  if (volumeTypes) {
     // Without it the CLI slices every extruder as Standard, whatever nozzle
-    // the printer has fitted (bambuddy#3136).
-    args.push("--nozzle-volume-type", nozzleVolumeType.join(","));
+    // the printer has fitted (bambuddy#3136). A rack without one gets what
+    // Bambu Studio writes for it (rackNozzleVolumeTypes).
+    args.push("--nozzle-volume-type", volumeTypes.join(","));
+  }
+
+  if (nozzleRack) {
+    // The hotends of a rack printer (bambuddy#3987): an H3C is one extruder
+    // with nine, and a filament prints on the hotend whose type it needs
+    // (TPU 2.85mm only on the TPU285 one). Without these the CLI slices for
+    // one Standard hotend and the printer refuses the file. Enum lists take
+    // "," -- ";" made the 02.09.02.62 and .65 CLIs crash.
+    args.push("--extruder-nozzle-count", nozzleRack.counts.join(","));
+    args.push("--extruder-nozzle-volume-type", nozzleRack.volumeTypes.join(","));
+    if (nozzleRack.diameters) {
+      args.push("--extruder-nozzle-diameter", nozzleRack.diameters.join(","));
+    }
   }
 
   if (settings.bedType) {
@@ -757,6 +781,121 @@ export function parseFilamentMap(
 const NOZZLE_VOLUME_TYPES = new Map(
   ["Standard", "High Flow"].map((name) => [name.toLowerCase(), name]),
 );
+
+// What a rack printer's extruder is when its hotends differ (bambuddy#3987):
+// Bambu Studio's own value for an H3C with a TPU285 hotend. BambuStudio only.
+const MIXED_NOZZLE_VOLUME_TYPE = "Hybrid";
+
+// The types one hotend of a rack can be, as the BambuStudio CLI spells them
+// for `extruder_nozzle_volume_type`.
+const RACK_NOZZLE_VOLUME_TYPES = new Map(
+  ["Standard", "High Flow", "TPU High Flow", "TPU285", "E3D High Flow"].map(
+    (name) => [name.toLowerCase(), name],
+  ),
+);
+
+/**
+ * Each extruder's `nozzle_volume_type` for a rack: its hotends' type when they
+ * all have one, else "Hybrid", as Bambu Studio writes it for an H3C with a
+ * TPU285 hotend among Standard ones. Derived here rather than sent by the
+ * caller, so a caller can send a rack without risking a 400 from an older
+ * sidecar that knows neither the rack nor "Hybrid".
+ */
+export function rackNozzleVolumeTypes(rack: NozzleRack): string[] {
+  const out: string[] = [];
+  let next = 0;
+  for (const count of rack.counts) {
+    const own = new Set(rack.volumeTypes.slice(next, next + count));
+    next += count;
+    out.push(own.size === 1 ? [...own][0] : MIXED_NOZZLE_VOLUME_TYPE);
+  }
+  return out;
+}
+
+/** The hotends of a rack printer, for the CLI's `extruder_nozzle_*` options. */
+export interface NozzleRack {
+  // Hotends per extruder, in extruder order.
+  counts: number[];
+  // One type per hotend, extruders in order, each extruder's in rack order.
+  volumeTypes: string[];
+  // One diameter per hotend, same order; undefined when not given.
+  diameters?: string[];
+}
+
+function listOf(raw: unknown): string[] {
+  if (raw === undefined || raw === null) return [];
+  return String(raw)
+    .split(/[,;]/)
+    .map((e) => e.trim())
+    .filter((e) => e.length > 0);
+}
+
+/**
+ * Parse `extruderNozzleCount`, `extruderNozzleVolumeType` and
+ * `extruderNozzleDiameter` into a rack.
+ *
+ * Returns undefined when no rack was given, which leaves the CLI arguments
+ * untouched. Anything the CLI could misread is a 400: a count that is not a
+ * whole number, a type it does not know, lists that do not add up, or a rack
+ * on the OrcaSlicer image, whose CLI was never checked with these options.
+ */
+export function parseNozzleRack(
+  settings: SlicingSettings,
+  flavor: string | undefined = process.env.SLICER_FLAVOR,
+): NozzleRack | undefined {
+  const counts = listOf(settings.extruderNozzleCount);
+  const types = listOf(settings.extruderNozzleVolumeType);
+  const diameters = listOf(settings.extruderNozzleDiameter);
+  if (counts.length === 0 && types.length === 0 && diameters.length === 0) {
+    return undefined;
+  }
+  const invalid = (detail: string) =>
+    new AppError(400, "Invalid nozzle rack", detail);
+  if (!bambuCliQuirksApply(flavor)) {
+    throw invalid("A nozzle rack is only supported by the BambuStudio sidecar");
+  }
+  const parsedCounts = counts.map((c) => {
+    if (!/^[1-9]\d*$/.test(c)) {
+      throw invalid(`extruderNozzleCount must list whole numbers, got "${c}"`);
+    }
+    return Number(c);
+  });
+  if (parsedCounts.length === 0) {
+    throw invalid("extruderNozzleCount is required with a nozzle rack");
+  }
+  const total = parsedCounts.reduce((a, b) => a + b, 0);
+  if (types.length !== total) {
+    throw invalid(
+      `extruderNozzleVolumeType must list one type per hotend (${total}), got ${types.length}`,
+    );
+  }
+  const volumeTypes = types.map((t) => {
+    const name = RACK_NOZZLE_VOLUME_TYPES.get(t.toLowerCase());
+    if (!name) {
+      throw invalid(
+        `Unknown hotend type "${t}"; expected one of ${[...RACK_NOZZLE_VOLUME_TYPES.values()].join(", ")}`,
+      );
+    }
+    return name;
+  });
+  if (diameters.length > 0) {
+    if (diameters.length !== total) {
+      throw invalid(
+        `extruderNozzleDiameter must list one diameter per hotend (${total}), got ${diameters.length}`,
+      );
+    }
+    for (const d of diameters) {
+      if (!/^\d+(\.\d+)?$/.test(d) || Number(d) <= 0) {
+        throw invalid(`extruderNozzleDiameter must list diameters in mm, got "${d}"`);
+      }
+    }
+  }
+  return {
+    counts: parsedCounts,
+    volumeTypes,
+    diameters: diameters.length > 0 ? diameters : undefined,
+  };
+}
 
 /**
  * Parse `settings.nozzleVolumeType` into one flow per extruder.
